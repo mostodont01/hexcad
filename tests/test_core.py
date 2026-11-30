@@ -108,3 +108,18 @@ def bought():
     k1 = cache.feature_key(feats["bought"])
     export_step(Compound([Box(10, 10, 12), cable]), str(tmp_path / "thing.step"))
     assert cache.feature_key(model.load(tmp_path / "p.py")["bought"]) != k1
+
+
+def test_engrave_font_and_size():
+    """Open Sans Bold is bundled; capitals are ~h tall, the whole text is centred (as in Onshape)."""
+    from hexcad.shapes import engrave
+    b = engrave("NULLGHOST", 5, -74, 12, 58, 0.6).s.bounding_box()
+    assert b.size.X == pytest.approx(100.06, abs=0.5) and b.size.Y == pytest.approx(12.24, abs=0.2)
+    assert (b.min.X + b.max.X) / 2 == pytest.approx(5, abs=0.01) and b.max.Z == pytest.approx(58)
+
+
+def test_stl_import(tmp_path):
+    from build123d import Box, export_stl
+    from hexcad.shapes import stl
+    export_stl(Box(10, 20, 30), str(tmp_path / "b.stl"))
+    assert stl(tmp_path / "b.stl").s.volume == pytest.approx(6000)

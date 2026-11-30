@@ -84,9 +84,15 @@ def prism(c, n, xd, pts, depth):
     return Body(Solid.extrude(Face(w), pl.z_dir * depth))
 
 
+OPEN_SANS = __file__.rsplit("shapes.py", 1)[0] + "fonts/OpenSans-Bold.ttf"    # bundled: same text on every machine
+
+
 def engrave(txt, cx, cy, h, z, d):
-    """Text tool body: bold text of height ~h centred on (cx, cy) on the plane z, going d down."""
-    t = Text(txt, font_size=h, font="Open Sans", font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER))
+    """Text tool body: bold Open Sans with ~h tall capitals, centred on (cx, cy) on the plane z, going d down.
+    (Same size and font as Onshape's text: capitals are 0.714 of the font size.)"""
+    t = Text(txt, font_size=h / 0.72, font_path=OPEN_SANS, align=(Align.CENTER, Align.CENTER))
+    b = t.bounding_box()
+    t = t.moved(Location((-(b.min.X + b.max.X) / 2, -(b.min.Y + b.max.Y) / 2, 0)))
     return Body(extrude(t, amount=d, dir=(0, 0, -1)).moved(Location((cx, cy, z))))
 
 
@@ -179,6 +185,16 @@ def step(f, keep=None):
                   if keep(*(lambda b: ((b.min.X, b.min.Y, b.min.Z), (b.max.X, b.max.Y, b.max.Z)))(s.bounding_box()))]
     if not solids:
         raise ValueError(f"no solids kept from {f}")
+    return Body(Compound(solids))
+
+
+def stl(f):
+    """A closed STL mesh (e.g. sculpted in Blender) as one Body of flat triangles, in the file's own coordinates.
+    f: StepFile (any file; keys the cache) or a path. Simplify big meshes first (a few thousand triangles)."""
+    from build123d import Compound, Mesher
+    solids = [x for x in Mesher().read(str(f.path if isinstance(f, StepFile) else f)) if x.volume > 0]
+    if not solids:
+        raise ValueError(f"no closed mesh in {f}")
     return Body(Compound(solids))
 
 

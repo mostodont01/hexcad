@@ -76,6 +76,7 @@ Tests: `QT_QPA_PLATFORM=offscreen uv run pytest`.
 Bought parts from STEP: `LIDAR = StepFile("../step/lidar.stp")` as a constant (the build cache follows the file's
 hash), then `step(LIDAR, keep=lambda lo, hi: ...)` gives a Body (`keep` drops solids by bounding box, e.g. a cable
 drawn straight out); faces a vendor model can't mesh are skipped in the viewer.
+`stl(StepFile("mesh.stl"))` does the same for a closed mesh (e.g. from Blender, simplified to a few thousand triangles).
 
 Planned: builds on the server for weak clients.
 
