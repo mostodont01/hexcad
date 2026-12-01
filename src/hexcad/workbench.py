@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-WORKBENCH = Path(os.environ.get("HEXCAD_WORKBENCH", "~/Programming/PrusaSlicer-mcp")).expanduser()
+WORKBENCH = Path(os.environ.get("HEXCAD_WORKBENCH", "~/Projects/tools/prusa-workbench")).expanduser()
 # the user's print preferences: gyroid infill, slow first layer (perimeters and its infill)
 SETTINGS = {"fill_pattern": "gyroid", "first_layer_speed": 15, "first_layer_infill_speed": 15}
 
