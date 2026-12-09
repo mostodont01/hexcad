@@ -112,15 +112,67 @@ ApplicationWindow {
 
         // ---------- 3D view ----------
         View3D {
-            id: view
+            id: view; objectName: "view"
             Layout.fillWidth: true; Layout.fillHeight: true
             environment: SceneEnvironment {
                 clearColor: "#1d1f24"; backgroundMode: SceneEnvironment.Color
                 antialiasingMode: SceneEnvironment.MSAA; antialiasingQuality: SceneEnvironment.High
             }
+            // preset views (keys 0-6, also on the numpad, or the buttons top right): orbit angles in the y-up scene,
+            // model frame is z up, front = looking along +Y
+            readonly property var presets: [
+                { key: "0", name: "Home",   rot: Qt.vector3d(-30, 35, 0) },
+                { key: "1", name: "Front",  rot: Qt.vector3d(0, 0, 0) },
+                { key: "2", name: "Right",  rot: Qt.vector3d(0, 90, 0) },
+                { key: "3", name: "Back",   rot: Qt.vector3d(0, 180, 0) },
+                { key: "4", name: "Left",   rot: Qt.vector3d(0, -90, 0) },
+                { key: "5", name: "Top",    rot: Qt.vector3d(-90, 0, 0) },
+                { key: "6", name: "Bottom", rot: Qt.vector3d(90, 0, 0) }
+            ]
+            // jump to a preset: re-centre on the model, reset zoom, turn the shortest way round
+            function setView(i) {
+                var r = presets[i].rot, cur = orbit.eulerRotation
+                var wrap = function (a, from) { return a + 360 * Math.round((from - a) / 360) }
+                viewAnim.stop()
+                viewAnim.fromRot = Qt.vector3d(cur.x, cur.y, cur.z)
+                viewAnim.toRot = Qt.vector3d(wrap(r.x, cur.x), wrap(r.y, cur.y), 0)
+                viewAnim.fromPos = orbit.position
+                viewAnim.fromZ = cam.z
+                viewAnim.start()
+            }
+            function centerPos() { return Qt.vector3d(studio.center.x, studio.center.z, -studio.center.y) }
+            NumberAnimation {
+                id: viewAnim
+                property vector3d fromRot; property vector3d toRot; property vector3d fromPos; property real fromZ
+                target: viewAnim; property: "t"; from: 0; to: 1; duration: 250; easing.type: Easing.InOutQuad
+                property real t: 0
+                onTChanged: {
+                    var lerp = function (a, b) { return a + (b - a) * t }
+                    var c = view.centerPos()
+                    orbit.eulerRotation = Qt.vector3d(lerp(fromRot.x, toRot.x), lerp(fromRot.y, toRot.y), lerp(fromRot.z, toRot.z))
+                    orbit.position = Qt.vector3d(lerp(fromPos.x, c.x), lerp(fromPos.y, c.y), lerp(fromPos.z, c.z))
+                    cam.z = lerp(fromZ, studio.radius * 1.9)
+                }
+            }
+            Repeater {
+                model: view.presets
+                Item {
+                    Shortcut { sequences: [modelData.key, "Num+" + modelData.key]; onActivated: view.setView(index) }
+                }
+            }
+            Row {
+                anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8; spacing: 4; z: 1
+                Repeater {
+                    model: view.presets
+                    Button {
+                        text: modelData.key + " " + modelData.name; font.pixelSize: 11; focusPolicy: Qt.NoFocus
+                        onClicked: view.setView(index)
+                    }
+                }
+            }
             Node {
-                id: orbit
-                position: Qt.vector3d(studio.center.x, studio.center.z, -studio.center.y)
+                id: orbit; objectName: "orbit"
+                position: view.centerPos()
                 eulerRotation: Qt.vector3d(-30, 35, 0)
                 PerspectiveCamera {
                     id: cam
@@ -151,7 +203,7 @@ ApplicationWindow {
             OrbitCameraController { origin: orbit; camera: cam; anchors.fill: parent }
             Label {
                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
-                color: win.dim; text: "drag: orbit · right-drag: pan · wheel: zoom · saves rebuild automatically"
+                color: win.dim; text: "drag: orbit · Ctrl+drag: pan · wheel: zoom · 0–6: preset views · saves rebuild automatically"
             }
         }
     }

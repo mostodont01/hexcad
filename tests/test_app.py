@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QObject
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 EX = Path(__file__).parent.parent / "examples" / "bracket.py"
@@ -92,3 +93,27 @@ def test_workbench_takes_stl_file(monkeypatch, tmp_path):
     workbench.send([stl_part(f)], "x", run=lambda cmd, **kw: seen.update(a=json.loads(cmd[-1])) or
                    type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
     assert seen["a"]["files"] == [[str(f.resolve()), "cube"]]
+
+
+def test_preset_views(qtbot):
+    """Keys / buttons 0-6 turn the camera to fixed views and re-centre after panning away."""
+    from PySide6.QtCore import QUrl, QMetaObject, Q_ARG, Qt
+    from PySide6.QtGui import QVector3D
+    from PySide6.QtQml import QQmlApplicationEngine
+    import hexcad.app as app
+    s = app.Studio(EX)
+    eng = QQmlApplicationEngine()
+    eng.rootContext().setContextProperty("studio", s)
+    eng.load(QUrl.fromLocalFile(str(Path(app.__file__).with_name("main.qml"))))
+    if not eng.rootObjects():
+        pytest.skip("Qt Quick 3D unavailable on this platform")
+    root = eng.rootObjects()[0]
+    view = root.findChild(QObject, "view")
+    orbit = root.findChild(QObject, "orbit")
+    orbit.setProperty("position", QVector3D(500, 500, 500))     # "lost" the model
+    orbit.setProperty("eulerRotation", QVector3D(-20, 400, 0))
+    QMetaObject.invokeMethod(view, "setView", Qt.DirectConnection, Q_ARG("QVariant", 5))   # top
+    qtbot.waitUntil(lambda: abs(orbit.property("eulerRotation").x() + 90) < 1e-3, timeout=3000)
+    r, p, c = orbit.property("eulerRotation"), orbit.property("position"), s.center
+    assert abs(r.y() - 360) < 1e-3                               # shortest way round (400 -> 360, not 0)
+    assert abs(p.x() - c.x()) < 1e-3 and abs(p.y() - c.z()) < 1e-3 and abs(p.z() + c.y()) < 1e-3
