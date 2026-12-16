@@ -1,5 +1,7 @@
 # Plan: movable parts (joints)
 
+**Done 2026-12-16** (all five steps); see the README for how it works now.
+
 Goal: parts that move in the viewer (a hinged lid that opens, a slider, a wheel) without rebuilding, so a model
 can be checked open and closed (e.g. a box with a hinged lid).
 

@@ -62,7 +62,7 @@ scene.add(grid);
 const model = new THREE.Group();
 scene.add(model);
 
-let current = null;                 // {manifest, groups: {feature: THREE.Group}}
+let current = null;                 // {manifest, groups: {feature: THREE.Group}, joints: {name: {..., value}}}
 let selected = null;
 
 function resize() {
@@ -90,7 +90,51 @@ async function loadPart(key, i, part) {
     transparent: a < 1, opacity: a, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(g, mat);
   mesh.userData.part = part;
+  place(mesh);
   return mesh;
+}
+
+// Joints: a part on a joint turns about a line or slides along a direction; value 0 = as modelled.
+function place(mesh) {
+  const j = current.joints[mesh.userData.part.joint];
+  if (!j) return;
+  const axis = new THREE.Vector3(...j.axis);
+  if (j.kind === 'slide') { mesh.position.copy(axis).multiplyScalar(j.value); return; }
+  const o = new THREE.Vector3(...j.origin);
+  mesh.quaternion.setFromAxisAngle(axis, THREE.MathUtils.degToRad(j.value));
+  mesh.position.copy(o).sub(o.clone().applyQuaternion(mesh.quaternion));       // turn about o, not the model's origin
+}
+
+function jointList() {
+  const ul = $('joints');
+  ul.replaceChildren();
+  const used = new Set(current.manifest.features.flatMap(f => f.parts.map(p => p.joint)));
+  const js = Object.values(current.joints).filter(j => used.has(j.name));
+  ul.hidden = !js.length;
+  $('moving').textContent = js.length ? ` · ${js.length} moving` : '';
+  for (const j of js) {
+    const [lo, hi] = j.range, unit = j.kind === 'revolve' ? '°' : ' mm';
+    const li = document.createElement('li');
+    li.innerHTML = '<div class="row"><span class="nm"></span><button aria-label="Back to default"></button></div><input type="range">';
+    li.querySelector('.nm').textContent = j.name;
+    const small = document.createElement('small');
+    small.textContent = `${lo} to ${hi}${unit}`;
+    li.querySelector('.nm').append(small);
+    const slider = li.querySelector('input'), value = li.querySelector('button');
+    slider.min = lo; slider.max = hi; slider.step = (hi - lo) / 500;
+    slider.setAttribute('aria-label', j.name);
+    const set = v => {
+      j.value = v;
+      value.textContent = v.toFixed(1) + unit;
+      model.traverse(o => { if (o.isMesh && o.userData.part.joint === j.name) place(o); });
+    };
+    slider.oninput = () => set(+slider.value);
+    const reset = () => { slider.value = j.default; set(j.default); };
+    value.onclick = reset;                                   // tap the value = back to default
+    slider.ondblclick = reset;
+    reset();
+    ul.append(li);
+  }
 }
 
 async function loadFeature(f) {
@@ -189,13 +233,16 @@ async function showModel(name) {
   select(null);
   model.clear();
   $('features').replaceChildren();
+  $('joints').hidden = true;
   $('title').textContent = '';
   $('sub').textContent = '';
   resize();
   status('Loading…');
   try {
     const m = await api(`/api/project/${encodeURIComponent(name)}`);
-    current = { manifest: m, groups: {} };
+    const joints = Object.fromEntries((m.joints || []).map(j => [j.name, { ...j, value: j.default }]));
+    current = { manifest: m, groups: {}, joints };
+    jointList();
     $('title').textContent = m.title;
     $('sub').textContent = `${m.file} · changed ${ago(m.updated)}`;
     featureList();

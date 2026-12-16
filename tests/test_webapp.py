@@ -129,3 +129,23 @@ def test_very_detailed_shapes_get_a_coarser_mesh(monkeypatch):
     monkeypatch.setattr(mesh, "MAX_TRIANGLES", len(fine) // 3 // 4)
     coarse = mesh.tessellate(Sphere(50))[0]
     assert len(coarse) // 3 <= mesh.MAX_TRIANGLES < len(fine) // 3
+
+
+def test_joints_reach_the_phone(tmp_path, server):
+    lap = cache.Local(tmp_path / "laptop")
+    joint = '\nfrom hexcad import joint\njoint("Slide", parts=["B*"], slide=((0, 0, 2),), range=(0, 40), default=5)\n'
+    model.build(project(tmp_path, SRC + joint), local=lap, remote=Remote(server))
+    name = lap.project_names()[0]
+    m = json.loads(get(f"{server}/api/project/{name}")[0])
+    assert m["joints"] == [{"name": "Slide", "parts": ["B*"], "kind": "slide", "origin": [0, 0, 0], "axis": [0, 0, 1],
+                            "range": [0, 40], "default": 5}]
+    assert [f["parts"][0]["joint"] for f in m["features"]] == [None, "Slide"]
+    # projects pushed before joints existed still open, and an unchanged one isn't pushed again for an empty list
+    old = json.loads(lap.get_project(name))
+    del old["joints"]
+    Remote(server)._req("PUT", f"/project/{name}", json.dumps(old).encode())
+    m = json.loads(get(f"{server}/api/project/{name}")[0])
+    assert m["joints"] == [] and m["features"][1]["parts"][0]["joint"] is None
+    lap.put_project(name, json.dumps(old).encode())
+    model.build(project(tmp_path), local=lap, remote=Remote(""))
+    assert "joints" not in json.loads(lap.get_project(name))

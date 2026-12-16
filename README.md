@@ -22,6 +22,7 @@ hexcad list project.py          # features
 hexcad info project.py          # sizes + volumes of every part
 hexcad build project.py -o out --step     # STL (+ STEP) per part
 hexcad check project.py --strict          # clash check (overlap volumes)
+hexcad joints project.py                  # moving parts (see below)
 hexcad slice project.py -f bracket -p "L bracket"   # new Prusa Workbench job (lay flat, arrange, slice, open the viewer)
 ```
 
@@ -34,6 +35,31 @@ hexcad slice project.py -f bracket -p "L bracket"   # new Prusa Workbench job (l
 - **Prusa Workbench** ([prusa-workbench-mcp](https://github.com/mostodont01/prusa-workbench-mcp)): "To Workbench" /
   "Slice" export the selected parts (none selected = all shown) into a new job with gyroid infill and a 15 mm/s first
   layer, using Workbench's own Python (`HEXCAD_WORKBENCH`, default `~/Programming/PrusaSlicer-mcp`).
+
+## Moving parts (joints)
+
+A hinged lid, a slider or a wheel can move in the viewer without rebuilding anything
+([examples/box.py](examples/box.py) has a lid and a drawer):
+
+```python
+from hexcad import feature, joint
+
+joint("Lid", parts=["Lid*"],                        # globs on part names
+      revolve=((0, 64, 41.5), (-1, 0, 0)),          # a point on the axis, the axis direction (right-hand rule)
+      range=(0, 110))                               # degrees
+joint("Drawer", parts=["Drawer"], slide=((0, -1, 0),), range=(0, 50))      # direction, mm
+```
+
+Call it at module level, next to the features. Value 0 is the modelled pose; `default=` is where the viewer starts.
+Joints are only metadata: cache keys, exports, `info` and slicing always use the modelled pose. A part follows one
+joint (the first that matches); joints on joints aren't supported yet.
+
+- **Viewer and phone app:** a slider per joint. Back to default: double-click the slider (viewer) or tap the value
+  (phone). The viewer keeps the values when it rebuilds, and its clash check uses the pose you see.
+- `hexcad joints project.py` lists the joints and their parts, and warns about globs that match nothing.
+- `hexcad check project.py --sweep Lid` checks the moving parts against the rest at 12 poses over the range
+  (`--poses N`) and reports the first one that overlaps; the other joints stay as modelled.
+- `hexcad build project.py --pose Lid=90` exports the parts at that pose as `*-posed.stl` (for renders, not for printing).
 
 ## Build cache + server
 
@@ -55,7 +81,7 @@ Server setup over SSH, no root: `server/install-server.sh <ssh-host>` (uv + HexC
 
 `hexcad serve` also serves an installable web app (PWA) with your models in 3D: the project list (newest change
 first), then the model; drag to orbit, pinch to zoom, tap a part for its name, size and volume, and the features
-sheet at the bottom shows / hides features (hidden ones, like test prints, start off).
+sheet at the bottom shows / hides features (hidden ones, like test prints, start off) and has the joint sliders.
 
 Whenever a client builds a **whole** project (the viewer, `hexcad info`, `build`, `check`, ...), it also stores
 which build each feature uses now and pushes that to the server with the builds, so the phone always shows the
