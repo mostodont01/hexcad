@@ -1,4 +1,4 @@
-"""hexcad CLI: hexcad {list,build,check,info,view} project.py"""
+"""hexcad CLI: hexcad {list,joints,build,check,info,view} project.py"""
 import argparse
 import re
 import sys
@@ -20,7 +20,8 @@ def slug(n):
     return re.sub(r"[^a-z0-9]+", "-", re.sub(r"\(.*?\)", "", n.lower())).strip("-")
 
 
-def _parts(a):
+def _load(a):
+    """(features, the parts the command is about)"""
     feats = model.load(a.project)
     parts = model.build(feats, a.feature or None, cache=not a.no_cache,
                         log=lambda m: print(m, file=sys.stderr) if a.verbose else None)
@@ -28,7 +29,11 @@ def _parts(a):
         parts = [p for p in parts if any(q.lower() in p.name.lower() for q in a.part)]
         if not parts:
             raise SystemExit(f"no part matches {a.part}")
-    return parts
+    return feats, parts
+
+
+def _parts(a):
+    return _load(a)[1]
 
 
 def cmd_list(a):
@@ -36,13 +41,55 @@ def cmd_list(a):
         print(n)
 
 
+def cmd_joints(a):
+    from .joints import assign
+    feats, parts = _load(a)
+    joints = list(feats.joints.values())
+    if not joints:
+        print("no joints")
+        return
+    owners, warnings = assign(joints, [p.name for p in parts])
+    for j in joints:
+        vec = lambda v: "(" + ", ".join(f"{x:g}" for x in v) + ")"  # noqa: E731
+        how = f"turns about {vec(j.axis)} through {vec(j.origin)}" if j.kind == "revolve" else f"slides along {vec(j.axis)}"
+        print(f"{j.name}: {how}, {j.lo:g} to {j.hi:g}{j.unit}, default {j.default:g}{j.unit}")
+        for p, o in zip(parts, owners):
+            if o is j:
+                print(f"    {p.feature}: {p.name}")
+    for w in warnings:
+        print(f"warning: {w}")
+
+
+def _pose(args, joints):
+    """["Lid=90"] -> {"Lid": 90.0}, checked against the project's joints and their ranges."""
+    out = {}
+    for s in args:
+        name, eq, v = s.rpartition("=")
+        try:
+            value = float(v)
+        except ValueError:
+            eq = ""
+        if not eq:
+            raise SystemExit(f"--pose {s!r}: write it as \"Joint=value\"")
+        if name not in joints:
+            raise SystemExit(f"no joint {name!r}; have {', '.join(joints) or 'none'}")
+        j = joints[name]
+        if not j.lo <= value <= j.hi:
+            raise SystemExit(f"{name}: {value:g}{j.unit} is outside its range {j.lo:g} to {j.hi:g}{j.unit}")
+        out[name] = value
+    return out
+
+
 def cmd_build(a):
     from build123d import export_step, export_stl
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    for p in _parts(a):
+    feats, parts = _load(a)
+    if a.pose:
+        parts = model.posed(parts, feats.joints, _pose(a.pose, feats.joints))
+    for p in parts:
         (lo, hi) = p.bbox
-        f = out / slug(p.name)
+        f = out / (slug(p.name) + ("-posed" if a.pose else ""))
         if not a.no_stl:
             export_stl(p.shape, str(f.with_suffix(".stl")), tolerance=a.tolerance, angular_tolerance=0.1)
         if a.step:
@@ -59,12 +106,33 @@ def cmd_info(a):
 
 
 def cmd_check(a):
-    parts = _parts(a)
+    feats, parts = _load(a)
+    if a.sweep:
+        return _sweep(a, feats, parts)
     cl = model.clashes(parts, a.min)
     for x, y, v in cl:
         print(f"{v:8.1f} mm3  {x.feature}: {x.name}  x  {y.feature}: {y.name}")
     print(f"{len(parts)} parts, {len(cl)} clashes")
     return 1 if cl and a.strict else 0
+
+
+def _sweep(a, feats, parts):
+    try:
+        res = model.sweep(parts, feats.joints, a.sweep, a.poses, a.min)
+    except (KeyError, ValueError) as e:
+        raise SystemExit(e.args[0]) from None
+    unit = feats.joints[a.sweep].unit
+    for value, cl in res:
+        print(f"{value:7.1f}{unit}  " + ("clear" if not cl else f"{len(cl)} overlap" + "s" * (len(cl) > 1)))
+        for x, y, v in cl:
+            print(f"    {v:8.1f} mm3  {x.feature}: {x.name}  x  {y.feature}: {y.name}")
+    first = next((i for i, (_, cl) in enumerate(res) if cl), None)
+    if first is None:
+        print(f"{a.sweep}: no clashes at {len(res)} poses")
+        return 0
+    before = f" (still clear at {res[first - 1][0]:.1f}{unit})" if first else ""
+    print(f"{a.sweep}: first overlap at {res[first][0]:.1f}{unit}{before}")
+    return 1 if a.strict else 0
 
 
 def cmd_slice(a):
@@ -97,13 +165,15 @@ def cmd_view(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="hexcad", description="Code-first CAD on build123d / OpenCascade")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n, f, h in [("list", cmd_list, "list features"), ("build", cmd_build, "export parts (STL, optional STEP)"),
+    for n, f, h in [("list", cmd_list, "list features"),
+                    ("joints", cmd_joints, "list joints and the parts they move"), ("build", cmd_build, "export parts (STL, optional STEP)"),
                     ("info", cmd_info, "sizes and volumes"), ("check", cmd_check, "clash check"),
                     ("slice", cmd_slice, "send parts to Prusa Workbench and slice"), ("view", cmd_view, "open the viewer")]:
         p = sub.add_parser(n, help=h)
         p.add_argument("project", nargs="?" if n == "view" else None, help="project .py file (view: also .stl)"
                        + (" (default: the last one opened)" if n == "view" else ""))
         p.set_defaults(fn=f)
+        p.set_defaults(feature=None, part=None, no_cache=False, verbose=False)
         if n in ("build", "info", "check", "slice"):
             p.add_argument("-f", "--feature", action="append", help="feature to build (repeatable; default all)")
             p.add_argument("-v", "--verbose", action="store_true")
@@ -113,6 +183,10 @@ def main(argv=None):
     sub.choices["build"].add_argument("--step", action="store_true", help="also write STEP")
     sub.choices["build"].add_argument("--no-stl", action="store_true")
     sub.choices["build"].add_argument("--tolerance", type=float, default=0.01, help="STL chord tolerance (mm)")
+    sub.choices["build"].add_argument("--pose", action="append", metavar="JOINT=VALUE",
+                                      help='move a joint first, e.g. "Lid=90" (repeatable; files get -posed)')
+    sub.choices["check"].add_argument("--sweep", metavar="JOINT", help="check a joint's parts at poses across its range")
+    sub.choices["check"].add_argument("--poses", type=int, default=12, help="poses in a sweep (default 12)")
     sub.choices["check"].add_argument("--min", type=float, default=1.0, help="ignore overlaps below this (mm3)")
     sub.choices["check"].add_argument("--strict", action="store_true", help="exit 1 on clashes")
     sv = sub.add_parser("serve", help="run the build store (e.g. on the home server)")

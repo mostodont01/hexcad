@@ -10,6 +10,8 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
+from .joints import matches
+
 WEB = Path(__file__).with_name("web")
 NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css",
@@ -37,11 +39,12 @@ def projects(store):
 
 
 def project(store, name):
-    """Manifest + the parts of every feature (name, color, size, triangles); None if there is no such project."""
+    """Manifest + the parts of every feature (name, color, size, triangles, joint); None if there is no such project."""
     data = store.get_project(name) if NAME.match(name) else None
     if data is None:
         return None
     m = json.loads(data)
+    joints = m.setdefault("joints", [])                  # manifests from before joints don't have it
     for f in m["features"]:
         blob = store.get(f["key"])
         if blob is None:
@@ -52,6 +55,7 @@ def project(store, name):
         for i, p in enumerate(meta):
             p["triangles"] = (z.getinfo(f"{i}.mesh.npy").file_size // 4 // 6) // 3      # about (header is small)
             p.pop("mesh_bounds", None)
+            p["joint"] = next((j["name"] for j in joints if matches(j["parts"], p["name"])), None)
         f["parts"] = meta
     return m
 

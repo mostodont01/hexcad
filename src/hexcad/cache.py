@@ -178,10 +178,11 @@ def project_name(path):
 
 
 def project_manifest(path, features):
-    """JSON bytes: project title/file + [{name, key, hidden}] per feature, in the file's order."""
+    """JSON bytes: project title/file + [{name, key, hidden}] per feature, in the file's order, + the joints."""
     path = Path(path).resolve()
     home = Path.home()
     shown = f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
     return json.dumps({"name": project_name(path), "title": path.stem, "file": shown, "updated": time.time(),
                        "features": [{"name": n, "key": feature_key(f), "hidden": getattr(f, "hexcad_hidden", False)}
-                                    for n, f in features.items()]}).encode()
+                                    for n, f in features.items()],
+                       "joints": [j.to_dict() for j in getattr(features, "joints", {}).values()]}).encode()

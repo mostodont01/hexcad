@@ -8,7 +8,10 @@ import types
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .joints import Joint, assign
+
 FEATURES: dict = {}
+JOINTS: dict = {}
 _parts: list | None = None
 _feature: str = ""
 _hidden: bool = False
@@ -69,6 +72,16 @@ def feature(fn=None, *, name=None, hidden=False):
     return deco(fn) if fn else deco
 
 
+def joint(name, parts, *, revolve=None, slide=None, range, default=0):  # noqa: A002
+    """Parts that move in the viewer (call it at module level, next to the features).
+    parts: globs on part names. revolve=(point, axis) turns them, range in degrees; slide=(direction,) moves them,
+    range in mm. Value 0 is the modelled pose, the one that gets exported; default is where the viewer starts."""
+    if name in JOINTS:
+        raise ValueError(f"two joints are called {name!r}")
+    JOINTS[name] = Joint.make(name, parts, revolve, slide, range, default)
+    return JOINTS[name]
+
+
 def register(body, name, color):
     if _parts is None:
         raise RuntimeError("parts can only be named inside a feature build")
@@ -79,14 +92,20 @@ _counter = itertools.count()
 
 
 class Features(dict):
-    """{name: function} of one project file; .path is the file (names the project on the build store)."""
+    """{name: function} of one project file; .path is the file (names the project on the build store), .joints are
+    its joints {name: Joint}."""
     path: Path | None = None
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.joints = {}
 
 
 def load(path):
     """Import a project file and return its features {name: function} (a Features dict with .path)."""
     path = Path(path).resolve()
     FEATURES.clear()
+    JOINTS.clear()
     modname = f"hexcad_project_{next(_counter)}"
     # compiled from the source every time: the import system's .pyc cache is keyed on mtime + size and can miss
     # quick same-size edits
@@ -101,6 +120,7 @@ def load(path):
         sys.path.remove(str(path.parent))
     out = Features(FEATURES)
     out.path = path
+    out.joints = dict(JOINTS)
     return out
 
 
@@ -168,21 +188,76 @@ def _record_project(local, features):
     old = local.get_project(name)
     if old is not None:
         o, n = json.loads(old), json.loads(new)
-        if (o["features"], o["file"]) == (n["features"], n["file"]):
+        if (o["features"], o["file"], o.get("joints", [])) == (n["features"], n["file"], n["joints"]):
             return
     local.put_project(name, new)
+
+
+def _boxes_meet(a, b):
+    return all(a[1][k] >= b[0][k] and b[1][k] >= a[0][k] for k in range(3))
+
+
+def _overlap(a, b):
+    """Shared volume of two shapes (mm3)."""
+    v = a.intersect(b)
+    return 0 if v is None else (sum(x.volume for x in v) if isinstance(v, list) else v.volume)
 
 
 def clashes(parts, min_volume=1.0):
     """Pairs of parts that overlap by more than min_volume mm3: [(a, b, volume)]."""
     res = []
-    boxes = [p.bbox for p in parts]
-    for i, j in itertools.combinations(range(len(parts)), 2):
-        (a0, a1), (b0, b1) = boxes[i], boxes[j]
-        if any(a1[k] < b0[k] or b1[k] < a0[k] for k in range(3)):
-            continue
-        v = parts[i].shape.intersect(parts[j].shape)
-        v = 0 if v is None else (sum(x.volume for x in v) if isinstance(v, list) else v.volume)
-        if v > min_volume:
-            res.append((parts[i], parts[j], v))
+    for a, b in itertools.combinations(parts, 2):
+        if _boxes_meet(a.bbox, b.bbox) and (v := _overlap(a.shape, b.shape)) > min_volume:
+            res.append((a, b, v))
     return res
+
+
+# ---------------------------------------------------------------- joints: parts at another pose
+
+def _moved(shape, jnt, value):
+    """The shape at the joint's value (the same geometry at another location, so it's quick)."""
+    from build123d import Location
+    from OCP.gp import gp_Trsf
+    t = gp_Trsf()
+    t.SetValues(*(x for row in jnt.matrix(value) for x in row))
+    return shape.moved(Location(t))
+
+
+def posed(parts, joints, values):
+    """Copies of the parts with the joints at values {joint name: value} (joints not named stay as modelled)."""
+    owners, _ = assign(list(joints.values()), [p.name for p in parts])
+    out = []
+    for p, j in zip(parts, owners):
+        v = values.get(j.name, 0) if j else 0
+        if v:
+            q = Part(p.name, p.feature, None, p.color, p.hidden)
+            q._clean, q._volume = _moved(p.shape, j, v), p.volume
+            p = q
+        out.append(p)
+    return out
+
+
+def sweep(parts, joints, name, poses=12, min_volume=1.0):
+    """Clash check of one joint over its range: [(value, [(moving part, other part, volume)])] for evenly spaced
+    values from its low to its high end. Other joints stay as modelled."""
+    if name not in joints:
+        raise KeyError(f"no joint {name!r}; have {', '.join(joints) or 'none'}")
+    if poses < 2:
+        raise ValueError("a sweep needs at least 2 poses")
+    jnt = joints[name]
+    owners, _ = assign(list(joints.values()), [p.name for p in parts])
+    moving = [p for p, o in zip(parts, owners) if o is jnt]
+    still = [p for p, o in zip(parts, owners) if o is not jnt]
+    if not moving:
+        raise ValueError(f"joint {name!r} moves none of these parts")
+    out = []
+    for i in range(poses):
+        value = jnt.lo + (jnt.hi - jnt.lo) * i / (poses - 1)
+        found = []
+        for m in moving:
+            box = jnt.box(value, m.bbox)
+            near = [s for s in still if _boxes_meet(box, s.bbox)]
+            shape = _moved(m.shape, jnt, value) if near else None
+            found += [(m, s, v) for s in near if (v := _overlap(shape, s.shape)) > min_volume]
+        out.append((value, found))
+    return out

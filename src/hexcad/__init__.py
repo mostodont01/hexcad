@@ -1,4 +1,4 @@
 """HexCAD: code-first CAD on build123d / OpenCascade."""
-from .model import feature
+from .model import feature, joint
 
-__all__ = ["feature"]
+__all__ = ["feature", "joint"]
