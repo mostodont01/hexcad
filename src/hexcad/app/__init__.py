@@ -8,11 +8,12 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import (Property, QAbstractListModel, QByteArray, QFileSystemWatcher, QModelIndex, QObject, Qt,
                             QThread, QTimer, QUrl, Signal, Slot)
-from PySide6.QtGui import QColor, QGuiApplication, QVector3D
+from PySide6.QtGui import QColor, QGuiApplication, QQuaternion, QVector3D
 from PySide6.QtQml import QmlElement, QQmlApplicationEngine
 from PySide6.QtQuick3D import QQuick3DGeometry
 
 from .. import meshfile, model
+from ..joints import assign
 from ..mesh import tessellate  # noqa: F401 (re-export)
 from .. import workbench
 
@@ -50,13 +51,14 @@ class Builder(QThread):
                 feats = model.load(self.path)
                 parts = model.build(feats, self.features or None, log=self.log.emit)
             meshes = [p.mesh if p.mesh is not None else tessellate(p.shape) for p in parts]
-            self.done.emit((list(feats), parts, meshes), "")
+            self.done.emit((list(feats), parts, meshes, dict(getattr(feats, "joints", {}))), "")
         except Exception:  # noqa: BLE001 - show any project error in the UI
             self.done.emit(None, traceback.format_exc(limit=6))
 
 
 class PartsModel(QAbstractListModel):
-    ROLES = [b"name", b"feature", b"color", b"shown", b"info", b"geometry", b"selected", b"opacity"]
+    ROLES = [b"name", b"feature", b"color", b"shown", b"info", b"geometry", b"selected", b"opacity",
+             b"jointPos", b"jointRot"]
 
     def __init__(self):
         super().__init__()
@@ -82,6 +84,18 @@ class PartsModel(QAbstractListModel):
         self.dataChanged.emit(i, i, [Qt.UserRole + self.ROLES.index(key.encode())])
 
 
+class JointsModel(PartsModel):
+    ROLES = [b"name", b"lo", b"hi", b"value", b"unit"]
+
+
+def _place(joint, value):
+    """Position and rotation of a part's node in the model frame, with its joint at value."""
+    if joint is None:
+        return QVector3D(), QQuaternion()
+    pos = QVector3D(*(row[3] for row in joint.matrix(value)))
+    return pos, (QQuaternion.fromAxisAndAngle(QVector3D(*joint.axis), value) if joint.kind == "revolve" else QQuaternion())
+
+
 class Studio(QObject):
     changed = Signal()
 
@@ -91,7 +105,10 @@ class Studio(QObject):
         self._status, self._busy, self._features, self._feature = "", False, [], ""
         self._clashes, self._radius, self._center = "", 300.0, QVector3D()
         self.parts = PartsModel()
+        self.joints = JointsModel()
         self._parts = []
+        self._joints, self._owners = {}, []      # joints that move something shown here; each part's joint or None
+        self._values = {}                        # joint values the user set, by name (they survive rebuilds)
         self._geoms = []
         self._builder = None
         self._again = False
@@ -121,6 +138,10 @@ class Studio(QObject):
     def partsModel(self):
         return self.parts
 
+    @Property(QObject, constant=True)
+    def jointsModel(self):
+        return self.joints
+
     def _set(self, **kw):
         for k, v in kw.items():
             setattr(self, "_" + k, v)
@@ -133,6 +154,8 @@ class Studio(QObject):
         self._path = str(Path(path).resolve())
         self.watch.addPath(self._path)
         self.parts.set_rows([])
+        self.joints.set_rows([])
+        self._values = {}
         remember(self._path)
         self._set(feature="", clashes="")
         self.rebuild()
@@ -140,8 +163,10 @@ class Studio(QObject):
     @Slot()
     def rebuild(self):
         if self._builder and self._builder.isRunning():
-            self._again = True
-            return
+            if self._busy:
+                self._again = True
+                return
+            self._builder.wait()             # its result is in already, the thread is just ending
         self._set(busy=True, status="building…")
         self._builder = Builder(self._path, [self._feature] if self._feature else None)
         self._builder.done.connect(self._built)
@@ -158,23 +183,31 @@ class Studio(QObject):
         if err:
             self._set(busy=False, status=err)
         else:
-            feats, parts, meshes = res
+            feats, parts, meshes, joints = res
+            self._owners, warnings = assign(list(joints.values()), [p.name for p in parts])
+            if not self._feature:                  # one feature alone rarely has every joint's parts
+                self._log += [f"warning: {w}" for w in warnings]
+            self._joints = {n: j for n, j in joints.items() if j in self._owners}
             shown = {r["name"]: r["shown"] for r in self.parts.rows}
             rows, self._geoms = [], []
             lo, hi = np.full(3, 1e9), np.full(3, -1e9)
-            for p, (data, a, b) in zip(parts, meshes):
+            for p, (data, a, b), j in zip(parts, meshes, self._owners):
                 g = MeshGeometry()
                 g.set_mesh(data, a, b)
                 self._geoms.append(g)
                 if len(data) and (not p.hidden or self._feature):
                     lo, hi = np.minimum(lo, a), np.maximum(hi, b)
                 (pl, ph) = p.bbox
+                pos, rot = _place(j, self._value(j) if j else 0)
                 size = " × ".join(f"{ph[i] - pl[i]:.1f}" for i in range(3))
                 rows.append({"name": p.name, "feature": p.feature, "color": QColor.fromRgbF(*p.color[:3]), "opacity": float(p.color[3]),
                              "shown": shown.get(p.name, not p.hidden or bool(self._feature)),
-                             "info": f"{size} mm · {p.volume / 1000:.1f} cm³", "geometry": g, "selected": False})
+                             "info": f"{size} mm · {p.volume / 1000:.1f} cm³", "geometry": g, "selected": False,
+                             "jointPos": pos, "jointRot": rot})
             self._parts = parts
             self.parts.set_rows(rows)
+            self.joints.set_rows([{"name": n, "lo": j.lo, "hi": j.hi, "unit": j.unit, "value": self._value(j)}
+                                  for n, j in self._joints.items()])
             if lo[0] > hi[0]:                      # everything hidden: frame it all
                 lo, hi = np.zeros(3), np.full(3, 100.0)
             c = (lo + hi) / 2
@@ -184,6 +217,31 @@ class Studio(QObject):
         if self._again:
             self._again = False
             self.rebuild()
+
+    def _value(self, joint):
+        return joint.clamp(self._values.get(joint.name, joint.default))      # the range may have changed
+
+    def _move(self, name):
+        j = self._joints[name]
+        value = self._value(j)
+        for i, o in enumerate(self._owners):
+            if o is j:
+                pos, rot = _place(j, value)
+                self.parts.set(i, "jointPos", pos)
+                self.parts.set(i, "jointRot", rot)
+        self.joints.set(list(self._joints).index(name), "value", value)
+
+    @Slot(str, float)
+    def setJoint(self, name, value):
+        if name in self._joints:
+            self._values[name] = value
+            self._move(name)
+
+    @Slot(str)
+    def resetJoint(self, name):
+        if name in self._joints:
+            self._values.pop(name, None)
+            self._move(name)
 
     @Slot(int, bool)
     def setShown(self, row, v):
@@ -215,7 +273,7 @@ class Studio(QObject):
     @Slot()
     def checkClashes(self):
         parts = [p for p, r in zip(self._parts, self.parts.rows) if r["shown"]]
-        cl = model.clashes(parts)
+        cl = model.clashes(model.posed(parts, self._joints, {n: self._value(j) for n, j in self._joints.items()}))
         self._set(clashes="\n".join(f"{v:.1f} mm³  {a.name}  ×  {b.name}" for a, b, v in cl) or "no clashes")
 
     @Slot(bool)

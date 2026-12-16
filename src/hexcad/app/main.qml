@@ -94,6 +94,37 @@ ApplicationWindow {
                         }
                     }
                 }
+                // joints: a slider each; it only moves the parts' nodes, nothing is rebuilt
+                ListView {
+                    id: jointList; objectName: "joints"
+                    visible: count > 0; clip: true; interactive: contentHeight > height
+                    Layout.fillWidth: true; Layout.preferredHeight: Math.min(contentHeight, 176)
+                    model: studio.jointsModel
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: ColumnLayout {
+                        id: row
+                        required property string name
+                        required property real lo
+                        required property real hi
+                        required property real value
+                        required property string unit
+                        width: jointList.width; height: 44; spacing: 0
+                        RowLayout {
+                            Label { text: row.name; color: win.text; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Label { text: row.value.toFixed(1) + row.unit; color: win.accent }
+                            Label { text: "(" + row.lo + " to " + row.hi + ")"; color: win.dim; font.pixelSize: 11 }
+                        }
+                        Slider {
+                            objectName: "slider-" + row.name
+                            Layout.fillWidth: true; Layout.preferredHeight: 24
+                            from: row.lo; to: row.hi; value: row.value
+                            onMoved: studio.setJoint(row.name, value)
+                            // after the slider has handled the click itself, which moves it
+                            TapHandler { onDoubleTapped: Qt.callLater(studio.resetJoint, row.name) }
+                            ToolTip.visible: hovered && !pressed; ToolTip.delay: 800; ToolTip.text: "Double-click: back to default"
+                        }
+                    }
+                }
                 Label { text: "Click parts to select them for printing (none selected = all shown parts)."; color: win.dim; wrapMode: Text.Wrap; Layout.fillWidth: true; font.pixelSize: 11 }
                 RowLayout {
                     Button { text: "To Workbench"; onClicked: studio.sendToWorkbench(false) }
@@ -184,12 +215,15 @@ ApplicationWindow {
             DirectionalLight { eulerRotation: Qt.vector3d(-20, 210, 0); brightness: 0.5 }
             // robot frame is z up: turn it so z points up in the y-up scene
             Node {
+                objectName: "parts3d"
                 eulerRotation.x: -90
                 Repeater3D {
                     model: studio.partsModel
                     Model {
+                        objectName: "part-" + name
                         geometry: model.geometry
                         visible: shown
+                        position: model.jointPos; rotation: model.jointRot
                         materials: PrincipledMaterial {
                             baseColor: selected ? win.accent : model.color
                             roughness: 0.6; metalness: 0

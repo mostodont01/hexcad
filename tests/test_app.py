@@ -32,6 +32,17 @@ def test_studio_builds_and_lists(qtbot):
     qtbot.waitUntil(lambda: not s.busy and s.parts.rowCount() == 1, timeout=60000)
 
 
+def test_rebuild_while_the_last_thread_is_ending(qtbot):
+    """The result is in but the thread hasn't exited yet: the next rebuild must start, not be forgotten."""
+    from hexcad.app import Studio
+    s = Studio(EX)
+    waited = []
+    s._builder = type("Ending", (), {"isRunning": lambda self: True, "wait": lambda self: waited.append(1)})()
+    s.rebuild()
+    assert waited
+    qtbot.waitUntil(lambda: not s.busy and s.parts.rowCount() == 2, timeout=60000)
+
+
 def test_qml_loads(qtbot):
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlApplicationEngine
@@ -117,3 +128,81 @@ def test_preset_views(qtbot):
     r, p, c = orbit.property("eulerRotation"), orbit.property("position"), s.center
     assert abs(r.y() - 360) < 1e-3                               # shortest way round (400 -> 360, not 0)
     assert abs(p.x() - c.x()) < 1e-3 and abs(p.y() - c.z()) < 1e-3 and abs(p.z() + c.y()) < 1e-3
+
+
+@pytest.fixture
+def box_viewer(qtbot, tmp_path):
+    """The box example (copied, so tests can edit it) in the real window."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    import hexcad.app as app
+    f = tmp_path / "box.py"
+    f.write_text(EX.with_name("box.py").read_text())
+    s = app.Studio(f)
+    eng = QQmlApplicationEngine()
+    eng.rootContext().setContextProperty("studio", s)
+    eng.load(QUrl.fromLocalFile(str(Path(app.__file__).with_name("main.qml"))))
+    if not eng.rootObjects():
+        pytest.skip("Qt Quick 3D unavailable on this platform")
+    s.rebuild()
+    qtbot.waitUntil(lambda: not s.busy and s.joints.rowCount() == 2, timeout=60000)
+    yield s, eng.rootObjects()[0], f
+
+
+def _find(item, name):
+    """An item by objectName; delegates are in the visual tree, not among the QObject children."""
+    if item.objectName() == name:
+        return item
+    return next((x for c in item.childItems() if (x := _find(c, name))), None)
+
+
+def test_joint_slider_moves_the_part_node(qtbot, box_viewer):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QVector3D
+    from PySide6.QtTest import QTest
+    s, win, _ = box_viewer
+    qtbot.waitUntil(lambda: _find(win.contentItem(), "slider-Lid") is not None, timeout=5000)
+    slider = _find(win.contentItem(), "slider-Lid")
+    lid, box = (win.findChild(QObject, f"part-{n}") for n in ("Lid", "Box"))
+    assert lid.property("eulerRotation") == QVector3D(0, 0, 0)
+
+    at = slider.mapToScene(QPointF(slider.width() * 0.75, slider.height() / 2)).toPoint()
+    QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, at)                       # a real click on the slider
+    value = s.joints.rows[0]["value"]
+    assert 70 < value < 95 and slider.property("value") == pytest.approx(value)
+    assert abs(lid.property("eulerRotation").x()) > 60 and box.property("eulerRotation").x() == 0
+    # the node's transform is the joint's: the lid's front edge is where the math puts it
+    j = s._joints["Lid"]
+    p = lid.property("position") + lid.property("rotation").rotatedVector(QVector3D(0, 0, 40))
+    assert (p.x(), p.y(), p.z()) == pytest.approx(j.apply(value, (0, 0, 40)), abs=1e-3)
+
+    QTest.qWait(600)                                                              # not a double click with the first
+    QTest.mouseDClick(win, Qt.LeftButton, Qt.NoModifier, at)
+    qtbot.waitUntil(lambda: s.joints.rows[0]["value"] == 0, timeout=2000)
+    assert slider.property("value") == 0 and lid.property("eulerRotation").x() == pytest.approx(0)
+
+
+def test_joint_values_survive_a_rebuild(qtbot, box_viewer):
+    s, _, f = box_viewer
+    s.setJoint("Lid", 100)
+    s.setJoint("Drawer", 20)
+    f.write_text(f.read_text().replace("range=(0, 110)", "range=(0, 60)"))
+    s.rebuild()
+    qtbot.waitUntil(lambda: not s.busy and s.joints.rows[0]["hi"] == 60, timeout=60000)
+    assert [r["value"] for r in s.joints.rows] == [60, 20]                        # kept, but inside the new range
+    assert s.parts.rows[2]["jointPos"].y() == pytest.approx(-20)
+    s.showFeature("drawer")                                                       # only joints that move something
+    qtbot.waitUntil(lambda: not s.busy and s.parts.rowCount() == 1, timeout=60000)
+    assert [r["name"] for r in s.joints.rows] == ["Drawer"] and s.joints.rows[0]["value"] == 20
+
+
+def test_clash_check_uses_the_current_pose(qtbot, box_viewer):
+    s, _, f = box_viewer
+    f.write_text(f.read_text().replace("slide=((0, -1, 0),)", "slide=((0, 1, 0),)"))   # the drawer goes backwards
+    s.rebuild()
+    qtbot.waitUntil(lambda: not s.busy and s._joints["Drawer"].axis[1] == 1, timeout=60000)
+    s.checkClashes()
+    assert s.clashes == "no clashes"
+    s.setJoint("Drawer", 5)
+    s.checkClashes()
+    assert "Box  ×  Drawer" in s.clashes
