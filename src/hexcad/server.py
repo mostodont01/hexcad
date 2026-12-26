@@ -1,5 +1,6 @@
 """HexCAD build store: `hexcad serve` keeps built features for every machine; clients sync with it.
 Config (client): ~/.config/hexcad/config.json {"server": "http://192.168.1.143:8770"} or HEXCAD_SERVER (empty = off)."""
+import io
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -147,6 +149,8 @@ def serve(root, host="0.0.0.0", port=8770):
             if not k or not 0 < n < 200_000_000:
                 return self._send(400)
             blob = self.rfile.read(n)
+            if len(blob) != n or not zipfile.is_zipfile(io.BytesIO(blob)):      # the client went away mid-upload
+                return self._send(400)
             with lock:
                 store.put(k, blob)
             self._send(201)
@@ -155,7 +159,7 @@ def serve(root, host="0.0.0.0", port=8770):
             if self.path != "/have":
                 return self._send(404)
             keys = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"[]")
-            have = [k for k in keys if isinstance(k, str) and KEY.match(k) and store.path(k).exists()]
+            have = [k for k in keys if isinstance(k, str) and KEY.match(k) and store.has(k)]
             self._send(200, json.dumps(have).encode(), "application/json")
 
         def log_message(self, fmt, *a):

@@ -106,11 +106,15 @@ class Local:
         return self.root / f"{key}.zip"
 
     def get(self, key):
+        if not self.has(key):
+            return None
         f = self.path(key)
-        if f.exists():
-            os.utime(f)                     # recently used
-            return f.read_bytes()
-        return None
+        os.utime(f)                         # recently used
+        return f.read_bytes()
+
+    def has(self, key):
+        """A cut-off entry (a zip without its end) counts as missing, so it gets built or pushed again."""
+        return zipfile.is_zipfile(self.path(key))
 
     def put(self, key, blob):
         self.root.mkdir(parents=True, exist_ok=True)

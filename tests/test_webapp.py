@@ -1,6 +1,7 @@
 """Phone app: project manifests reach the server, and its API serves the model."""
 import gzip
 import json
+import socket
 import threading
 import urllib.request
 
@@ -149,3 +150,24 @@ def test_joints_reach_the_phone(tmp_path, server):
     lap.put_project(name, json.dumps(old).encode())
     model.build(project(tmp_path), local=lap, remote=Remote(""))
     assert "joints" not in json.loads(lap.get_project(name))
+
+
+def test_cut_off_upload_is_refused_and_repaired(tmp_path, server):
+    lap = cache.Local(tmp_path / "laptop")
+    model.build(project(tmp_path), local=lap, remote=Remote(server))
+    name = lap.project_names()[0]
+    key = json.loads(lap.get_project(name))["features"][0]["key"]
+    blob, store = lap.get(key), cache.Local(tmp_path / "store", keep=None)
+    # the connection drops halfway: the good entry stays
+    host, port = server.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port))) as s:
+        s.sendall(f"PUT /entry/{key} HTTP/1.0\r\nContent-Length: {len(blob)}\r\n\r\n".encode() + blob[:len(blob) // 2])
+        s.shutdown(socket.SHUT_WR)
+        assert b" 400 " in s.recv(100)
+    assert store.get(key) == blob
+    # an entry that is already broken: the project still opens without it, and a sync sends it again
+    store.path(key).write_bytes(blob[:len(blob) // 2])
+    m = json.loads(get(f"{server}/api/project/{name}")[0])
+    assert m["features"][0]["missing"] and m["features"][1]["parts"]
+    assert Remote(server).sync(lap, everything=True) == 1
+    assert store.get(key) == blob
