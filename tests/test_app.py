@@ -206,3 +206,21 @@ def test_clash_check_uses_the_current_pose(qtbot, box_viewer):
     s.setJoint("Drawer", 5)
     s.checkClashes()
     assert "Box  ×  Drawer" in s.clashes
+
+
+def test_viewer_rebuilds_when_an_imported_file_changes(qtbot, tmp_path):
+    from hexcad.app import Studio
+    (tmp_path / "dims.py").write_text("W = 10\n")
+    f = tmp_path / "p.py"
+    f.write_text("from hexcad import feature\nfrom hexcad.shapes import bx, part, color\nfrom dims import W\n"
+                 "@feature\ndef a():\n    part('A', [bx([0, 0, 0], [W, 5, 5])], [], color(1, 0, 0))\n")
+    s = Studio(f)
+    s.rebuild()
+    qtbot.waitUntil(lambda: not s.busy and s.parts.rowCount() == 1, timeout=60000)
+    assert s.parts.rows[0]["info"].startswith("10.0")
+    (tmp_path / "dims.py").write_text("W = 20\n")
+    qtbot.waitUntil(lambda: s.parts.rows[0]["info"].startswith("20.0"), timeout=60000)
+    f.rename(tmp_path / "gone")                     # git checkout: missing for a moment
+    qtbot.wait(700)
+    f.write_text((tmp_path / "gone").read_text().replace("W, 5", "W, 7"))
+    qtbot.waitUntil(lambda: "7.0" in s.parts.rows[0]["info"], timeout=60000)

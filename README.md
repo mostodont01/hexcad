@@ -64,7 +64,8 @@ joint (the first that matches); joints on joints aren't supported yet.
 ## Build cache + server
 
 Nothing is built twice. Every feature gets a key from its own code plus the functions and constants it uses (and the
-HexCAD / build123d version), so editing one part rebuilds only that feature. Built features (exact BREP shapes, viewer
+HexCAD / build123d version), so editing one part rebuilds only that feature. Editing a file that the project imports
+rebuilds all of the project's features. Built features (exact BREP shapes, viewer
 meshes, sizes) are kept
 
 - **locally** in `~/.cache/hexcad` (works offline), and

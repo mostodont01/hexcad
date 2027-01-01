@@ -40,12 +40,13 @@ def python():
 def send(parts, project="hexcad", slice_now=False, settings=None, run=subprocess.run):
     """Export parts as STL into a new Workbench job; slice it if asked. Returns Workbench's summary text."""
     from build123d import export_stl
+
+    from .model import file_names
     if not parts:
         raise ValueError("no parts chosen")
     out = Path(tempfile.mkdtemp(prefix="hexcad-"))
     files = []
-    for p in parts:
-        n = re.sub(r"[^A-Za-z0-9]+", "-", re.sub(r"\(.*?\)", "", p.name)).strip("-")
+    for p, n in zip(parts, file_names(parts, lambda s: re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-"))):
         f = out / f"{n}.stl"
         if getattr(p, "source", None):
             f = Path(p.source)

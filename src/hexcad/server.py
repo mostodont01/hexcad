@@ -152,7 +152,8 @@ def serve(root, host="0.0.0.0", port=8770):
             if len(blob) != n or not zipfile.is_zipfile(io.BytesIO(blob)):      # the client went away mid-upload
                 return self._send(400)
             with lock:
-                store.put(k, blob)
+                if not store.has(k):        # a key names its content, so a good entry never needs replacing
+                    store.put(k, blob)
             self._send(201)
 
         def do_POST(self):

@@ -89,3 +89,40 @@ def test_client_prunes_but_server_store_keeps_everything(tmp_path):
         store.put(f"k{i}", b"x")
     assert len(client.keys()) == 3
     assert sorted(store.keys()) == [f"k{i}" for i in range(6)]
+
+
+def test_keys_follow_imported_files_and_classes(tmp_path):
+    (tmp_path / "dims.py").write_text("W = 10\n")
+    src = SRC.replace("W = 10", "import dims\nfrom dims import W\nclass Hole:\n    def r(self): return 1").replace("5, 5, 3], 1)", "5, 5, 3], Hole().r())")
+    feats = project(tmp_path, src)
+    assert feats.imports == (tmp_path / "dims.py",)
+    k0 = {n: cache.feature_key(f) for n, f in feats.items()}
+    assert keys(tmp_path, src) == k0
+    k1 = keys(tmp_path, src.replace("return 1", "return 2"))           # class only a uses
+    assert k1["a"] != k0["a"] and k1["b"] == k0["b"]
+    local = cache.Local(tmp_path / "c")
+    size = lambda: model.build(project(tmp_path, src), ["a"], local=local, remote=Remote(""))[0].bbox[1][0]  # noqa: E731
+    assert size() == pytest.approx(10)
+    (tmp_path / "dims.py").write_text("W = 20\n")                      # same length, same second
+    assert size() == pytest.approx(20)
+
+
+def test_exported_parts_never_share_a_file():
+    from types import SimpleNamespace as P
+    from hexcad.cli import slug
+    parts = [P(name=n) for n in ("Wheel (left)", "Wheel (right)", "Lid (gold)", "Pin", "pin")]
+    assert model.file_names(parts, slug) == ["wheel-left", "wheel-right", "lid", "pin", "pin-2"]
+
+
+def test_server_keeps_a_good_entry(tmp_path):
+    srv = serve(tmp_path / "store", "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        lap = cache.Local(tmp_path / "laptop")
+        r = Remote(f"http://127.0.0.1:{srv.server_address[1]}")
+        model.build(project(tmp_path), ["a", "b"], local=lap, remote=r)
+        ka, kb = lap.keys()
+        r.put(ka, lap.get(kb))
+        assert cache.Local(tmp_path / "store").get(ka) == lap.get(ka)
+    finally:
+        srv.shutdown()

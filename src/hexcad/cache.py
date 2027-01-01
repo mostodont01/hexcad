@@ -27,7 +27,8 @@ def _tool():
 
 
 def feature_key(fn):
-    """Hash of everything a feature function depends on inside its project file."""
+    """Hash of what a feature function depends on: the functions, classes and constants it uses from its project file,
+    and the whole content of every file of yours that the project imports."""
     g, seen, h = fn.__globals__, set(), hashlib.sha256(_tool().encode())
 
     def names(co):
@@ -36,6 +37,28 @@ def feature_key(fn):
             if isinstance(c, types.CodeType):
                 out |= names(c)
         return out
+
+    if "__hexcad_imports__" in g:
+        h.update(g["__hexcad_imports__"].encode())
+
+    def own(v):
+        return isinstance(v, (types.FunctionType, type)) and v.__module__ == fn.__module__
+
+    def visit_class(c):
+        if c in seen:
+            return
+        seen.add(c)
+        try:
+            h.update(inspect.getsource(c).encode())
+        except (OSError, TypeError):
+            pass                            # made without a class statement: its methods still count
+        for b in c.__bases__:
+            if own(b):
+                visit_class(b)
+        for v in vars(c).values():
+            for f in (v.fget, v.fset) if isinstance(v, property) else (getattr(v, "__func__", v),):
+                if own(f):
+                    visit(f) if isinstance(f, types.FunctionType) else visit_class(f)
 
     def visit(f):
         if f in seen:
@@ -47,10 +70,12 @@ def feature_key(fn):
             h.update(f.__code__.co_code)
         for n in sorted(names(f.__code__)):
             v = g.get(n)
-            if isinstance(v, types.FunctionType) and v.__module__ == fn.__module__:
-                visit(v)
+            if own(v):
+                visit(v) if isinstance(v, types.FunctionType) else visit_class(v)
             elif v is not None and not isinstance(v, (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType)):
                 h.update(f"{n}={v!r}".encode())
+                if own(type(v)):            # an object of a project class
+                    visit_class(type(v))
 
     visit(fn)
     return f"{fn.__name__}-{h.hexdigest()[:24]}"

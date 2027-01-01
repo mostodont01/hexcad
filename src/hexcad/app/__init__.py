@@ -36,6 +36,7 @@ class MeshGeometry(QQuick3DGeometry):
 
 class Builder(QThread):
     done = Signal(object, str)
+    files = Signal(list)                     # files the project imports
     log = Signal(str)
 
     def __init__(self, path, features):
@@ -49,6 +50,7 @@ class Builder(QThread):
                 self.log.emit(f"{len(parts[0].mesh[0]) // 3} triangles")
             else:
                 feats = model.load(self.path)
+                self.files.emit([str(f) for f in feats.imports])
                 parts = model.build(feats, self.features or None, log=self.log.emit)
             meshes = [p.mesh if p.mesh is not None else tessellate(p.shape) for p in parts]
             self.done.emit((list(feats), parts, meshes, dict(getattr(feats, "joints", {}))), "")
@@ -114,12 +116,29 @@ class Studio(QObject):
         self._again = False
         self.watch = QFileSystemWatcher([self._path])
         self.watch.fileChanged.connect(self._on_file)
-        self._debounce = QTimer(singleShot=True, interval=300, timeout=self.rebuild)
+        self._debounce = QTimer(singleShot=True, interval=300, timeout=self._changed)
+        self._lost = set()                       # watched files that changed and may need watching again
 
     def _on_file(self, p):
-        if p not in self.watch.files():      # editors replace the file on save
-            self.watch.addPath(p)
+        self._lost.add(p)
         self._debounce.start()
+
+    def _changed(self):
+        # editors replace the file on save, so it has to be watched again; wait while it is missing (git checkout)
+        for p in list(self._lost):
+            if Path(p).exists():
+                self._lost.discard(p)
+                if p not in self.watch.files():
+                    self.watch.addPath(p)
+        if self._path in self._lost:
+            self._debounce.start()
+        else:
+            self.rebuild()
+
+    def _watch_imports(self, files):
+        new = [f for f in files if f not in self.watch.files()]
+        if new:
+            self.watch.addPaths(new)
 
     def _prop(name, kind=str, changed=changed):
         return Property(kind, lambda s: getattr(s, "_" + name), notify=changed)
@@ -151,6 +170,7 @@ class Studio(QObject):
     def open(self, url):
         path = QUrl(url).toLocalFile() or url
         self.watch.removePaths(self.watch.files())
+        self._lost.clear()
         self._path = str(Path(path).resolve())
         self.watch.addPath(self._path)
         self.parts.set_rows([])
@@ -170,6 +190,7 @@ class Studio(QObject):
         self._set(busy=True, status="building…")
         self._builder = Builder(self._path, [self._feature] if self._feature else None)
         self._builder.done.connect(self._built)
+        self._builder.files.connect(self._watch_imports)
         self._log = []
         self._builder.log.connect(lambda m: (self._log.append(m), self._set(status="\n".join(self._log))))
         self._builder.start()

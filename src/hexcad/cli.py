@@ -17,7 +17,7 @@ model = _LazyModel()
 
 
 def slug(n):
-    return re.sub(r"[^a-z0-9]+", "-", re.sub(r"\(.*?\)", "", n.lower())).strip("-")
+    return re.sub(r"[^a-z0-9]+", "-", n.lower()).strip("-")
 
 
 def _load(a):
@@ -87,9 +87,9 @@ def cmd_build(a):
     feats, parts = _load(a)
     if a.pose:
         parts = model.posed(parts, feats.joints, _pose(a.pose, feats.joints))
-    for p in parts:
+    for p, n in zip(parts, model.file_names(parts, slug)):
         (lo, hi) = p.bbox
-        f = out / (slug(p.name) + ("-posed" if a.pose else ""))
+        f = out / (n + ("-posed" if a.pose else ""))
         if not a.no_stl:
             export_stl(p.shape, str(f.with_suffix(".stl")), tolerance=a.tolerance, angular_tolerance=0.1)
         if a.step:

@@ -1,7 +1,11 @@
 """Projects: a Python file whose functions decorated with @feature build named parts."""
+import hashlib
+import importlib
 import itertools
 import linecache
+import re
 import sys
+import sysconfig
 import tempfile
 import time
 import types
@@ -89,12 +93,38 @@ def register(body, name, color):
 
 
 _counter = itertools.count()
+_imported: set = set()       # your own modules that the last loaded project imported
+_STDLIB = Path(sysconfig.get_path("stdlib")).resolve()
+
+
+def _own_file(mod):
+    """The file of a module you wrote; None for HexCAD, Python itself and installed packages."""
+    f = getattr(mod, "__file__", None)
+    if not f or not f.endswith(".py") or getattr(mod, "__name__", "").split(".")[0] in ("hexcad", "__main__", ""):
+        return None
+    f = Path(f).resolve()
+    installed = f.is_relative_to(_STDLIB) or {"site-packages", "dist-packages"} & set(f.parts)
+    return None if installed else f
+
+
+def file_names(parts, base):
+    """One file name per part: base(name without its bracket text), or with it where two parts would share a file."""
+    short = [base(re.sub(r"\(.*?\)", "", p.name)) for p in parts]
+    out = []
+    for p, s in zip(parts, short):
+        n = (s if s and short.count(s) == 1 else base(p.name)) or "part"
+        free, i = n, 2
+        while free.lower() in {o.lower() for o in out}:
+            free, i = f"{n}-{i}", i + 1
+        out.append(free)
+    return out
 
 
 class Features(dict):
     """{name: function} of one project file; .path is the file (names the project on the build store), .joints are
-    its joints {name: Joint}."""
+    its joints {name: Joint}, .imports the files of your own that it imports."""
     path: Path | None = None
+    imports: tuple = ()
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -112,14 +142,32 @@ def load(path):
     mod = types.ModuleType(modname)
     mod.__file__ = str(path)
     sys.modules[modname] = mod                     # inspect.getsource needs it (cache keys)
-    linecache.checkcache(str(path))
+    # the files it imports are loaded again too, so edits there count
+    for n, m in list(sys.modules.items()):
+        f = _own_file(m)
+        if n in _imported or (f and f.parent == path.parent):
+            del sys.modules[n]
+    importlib.invalidate_caches()
+    linecache.checkcache()
+    before, bytecode = set(sys.modules), sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     sys.path.insert(0, str(path.parent))
     try:
         exec(compile(path.read_text(), str(path), "exec"), mod.__dict__)
     finally:
         sys.path.remove(str(path.parent))
+        sys.dont_write_bytecode = bytecode
+        own = {n: sys.modules[n] for n in set(sys.modules) - before if _own_file(sys.modules[n])}
+        _imported.clear()
+        _imported.update(own)
+    files = sorted({_own_file(m) for m in own.values()})
+    if files:
+        digest = hashlib.sha256(b"".join(hashlib.sha256(f.read_bytes()).digest() for f in files)).hexdigest()
+        for m in (mod, *own.values()):
+            m.__dict__["__hexcad_imports__"] = digest      # part of every cache key
     out = Features(FEATURES)
     out.path = path
+    out.imports = tuple(files)
     out.joints = dict(JOINTS)
     return out
 
